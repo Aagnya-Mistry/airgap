@@ -44,6 +44,15 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/-]+=*)").expect("static regex")
 });
+// Credentials in URL userinfo: `postgres://admin:hunter2@db`, `redis://:pw@cache`.
+// Only the password is captured; scheme, user and host stay readable for debugging.
+// Greedy `[^\s/]+` backs off to the last `@`, so an unencoded `@` in the password
+// is still covered. A `?` or `#` is not a boundary: over-redacting a rare query
+// string is safer than missing a password that contains one.
+static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:(?P<password>[^\s/]+)@")
+        .expect("static regex")
+});
 static TOKENS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+/=-]{24,}").expect("static regex"));
 
@@ -93,6 +102,11 @@ pub fn redact(text: &str) -> Redaction {
     for captures in BEARER.captures_iter(text) {
         if let Some(value) = captures.name("value") {
             spans.push((value.start(), value.end()));
+        }
+    }
+    for captures in URL_USERINFO.captures_iter(text) {
+        if let Some(password) = captures.name("password") {
+            spans.push((password.start(), password.end()));
         }
     }
     for token in TOKENS.find_iter(text) {
