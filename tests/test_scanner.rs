@@ -71,6 +71,19 @@ fn url_userinfo_passwords_are_redacted_but_plain_urls_are_not() {
             "DATABASE_URL=amqp://guest:guest@rabbit//",
             "DATABASE_URL=amqp://guest:[REDACTED]@rabbit//",
         ),
+        // A quote ends the password, so a later field's `@` is never reached.
+        (
+            r#"{"db":"postgres://a:pw@db","owner":"me@corp"}"#,
+            r#"{"db":"postgres://a:[REDACTED]@db","owner":"me@corp"}"#,
+        ),
+        (
+            "['redis://:pw@cache','ops@corp']",
+            "['redis://:[REDACTED]@cache','ops@corp']",
+        ),
+        (
+            r#"{"db":"mysql://u:p@ss@host","owner":"me@corp"}"#,
+            r#"{"db":"mysql://u:[REDACTED]@host","owner":"me@corp"}"#,
+        ),
     ] {
         let result = redact(input);
         assert_eq!(result.sanitized_text, expected);

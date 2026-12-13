@@ -48,9 +48,11 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 // Only the password is captured; scheme, user and host stay readable for debugging.
 // Greedy `[^\s/]+` backs off to the last `@`, so an unencoded `@` in the password
 // is still covered. A `?` or `#` is not a boundary: over-redacting a rare query
-// string is safer than missing a password that contains one.
+// string is safer than missing a password that contains one. Quotes, backticks and
+// angle brackets are boundaries, so in compact JSON (`"postgres://a:pw@db","owner":"me@corp"`)
+// the match stays inside the quoted URL instead of running on to a later field's `@`.
 static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:(?P<password>[^\s/]+)@")
+    Regex::new(r#"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@"'`<>]*:(?P<password>[^\s/"'`<>]+)@"#)
         .expect("static regex")
 });
 static TOKENS: LazyLock<Regex> =
