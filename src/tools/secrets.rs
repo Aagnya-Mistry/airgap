@@ -44,17 +44,60 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/-]+=*)").expect("static regex")
 });
-// Credentials in URL userinfo: `postgres://admin:hunter2@db`, `redis://:pw@cache`.
-// Only the password is captured; scheme, user and host stay readable for debugging.
-// Greedy `[^\s/]+` backs off to the last `@`, so an unencoded `@` in the password
-// is still covered. A `?` or `#` is not a boundary: over-redacting a rare query
-// string is safer than missing a password that contains one. Quotes, backticks and
-// angle brackets are boundaries, so in compact JSON (`"postgres://a:pw@db","owner":"me@corp"`)
-// the match stays inside the quoted URL instead of running on to a later field's `@`.
-static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@"'`<>]*:(?P<password>[^\s/"'`<>]+)@"#)
-        .expect("static regex")
-});
+static URL_SCHEME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[A-Za-z][A-Za-z0-9+.-]*://").expect("static regex"));
+
+/// The closing delimiter of the quoted value a URL starting at `url_start` sits in.
+/// A quote is only a boundary when it actually opened the value: apostrophes are legal
+/// in URI userinfo (RFC 3986), so `postgres://o'neil:it's@db` must stay one authority.
+fn enclosing_quote(text: &str, url_start: usize) -> Option<char> {
+    let line_start = text[..url_start].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..url_start];
+    match before.chars().next_back() {
+        Some('\'') => return Some('\''),
+        Some('`') => return Some('`'),
+        Some('<') => return Some('>'),
+        _ => {}
+    }
+    // An odd number of unescaped `"` earlier on the line means the URL is inside a
+    // double-quoted string, as in a JSON log field: `"msg":"failed: postgres://..."`.
+    let (mut inside, mut escaped) = (false, false);
+    for c in before.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => inside = !inside,
+            _ => {}
+        }
+    }
+    inside.then_some('"')
+}
+
+/// Password spans in URL userinfo: `postgres://admin:hunter2@db`, `redis://:pw@cache`.
+/// Only the password is redacted; scheme, user and host stay readable for debugging.
+/// The authority ends at whitespace, `/`, or the value's own closing quote, so a later
+/// JSON field's `@` is never reached. Within it the last `@` ends the userinfo, so an
+/// unencoded `@` in the password is covered. `?` and `#` are not boundaries:
+/// over-redacting a rare query string is safer than missing a password containing one.
+fn url_password_spans(text: &str, spans: &mut Vec<(usize, usize)>) {
+    for scheme in URL_SCHEME.find_iter(text) {
+        let start = scheme.end();
+        let close = enclosing_quote(text, scheme.start());
+        let len = text[start..]
+            .find(|c: char| c.is_whitespace() || c == '/' || Some(c) == close)
+            .unwrap_or(text.len() - start);
+        let authority = &text[start..start + len];
+        let Some(at) = authority.rfind('@') else {
+            continue;
+        };
+        let Some(colon) = authority[..at].find(':') else {
+            continue;
+        };
+        if colon + 1 < at {
+            spans.push((start + colon + 1, start + at));
+        }
+    }
+}
 static TOKENS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+/=-]{24,}").expect("static regex"));
 
@@ -106,11 +149,7 @@ pub fn redact(text: &str) -> Redaction {
             spans.push((value.start(), value.end()));
         }
     }
-    for captures in URL_USERINFO.captures_iter(text) {
-        if let Some(password) = captures.name("password") {
-            spans.push((password.start(), password.end()));
-        }
-    }
+    url_password_spans(text, &mut spans);
     for token in TOKENS.find_iter(text) {
         let value = token.as_str();
         if value.len() <= 4096

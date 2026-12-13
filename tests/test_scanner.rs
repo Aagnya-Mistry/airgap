@@ -84,6 +84,17 @@ fn url_userinfo_passwords_are_redacted_but_plain_urls_are_not() {
             r#"{"db":"mysql://u:p@ss@host","owner":"me@corp"}"#,
             r#"{"db":"mysql://u:[REDACTED]@host","owner":"me@corp"}"#,
         ),
+        // A URL in the middle of a quoted JSON message still stops at that value's quote.
+        (
+            r#"{"msg":"connect failed: postgres://a:pw@db","owner":"me@corp"}"#,
+            r#"{"msg":"connect failed: postgres://a:[REDACTED]@db","owner":"me@corp"}"#,
+        ),
+        // Apostrophes are legal in userinfo and only a boundary when they opened the value.
+        (
+            r#"{"db":"postgres://u:it's@db"}"#,
+            r#"{"db":"postgres://u:[REDACTED]@db"}"#,
+        ),
+        ("postgres://o'neil:pw@db", "postgres://o'neil:[REDACTED]@db"),
     ] {
         let result = redact(input);
         assert_eq!(result.sanitized_text, expected);
