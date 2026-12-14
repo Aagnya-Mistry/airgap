@@ -55,6 +55,64 @@ fn short_passwords_are_redacted_but_short_settings_are_not() {
 }
 
 #[test]
+fn url_userinfo_passwords_are_redacted_but_plain_urls_are_not() {
+    for (input, expected) in [
+        (
+            "connecting to postgres://admin:hunter2@db:5432/app",
+            "connecting to postgres://admin:[REDACTED]@db:5432/app",
+        ),
+        (
+            "redis://default:S3cretPassw0rd!@cache:6379",
+            "redis://default:[REDACTED]@cache:6379",
+        ),
+        ("redis://:pw@cache:6379", "redis://:[REDACTED]@cache:6379"),
+        ("mysql://u:p@ss@host/db", "mysql://u:[REDACTED]@host/db"),
+        (
+            "DATABASE_URL=amqp://guest:guest@rabbit//",
+            "DATABASE_URL=amqp://guest:[REDACTED]@rabbit//",
+        ),
+        // A quote ends the password, so a later field's `@` is never reached.
+        (
+            r#"{"db":"postgres://a:pw@db","owner":"me@corp"}"#,
+            r#"{"db":"postgres://a:[REDACTED]@db","owner":"me@corp"}"#,
+        ),
+        (
+            "['redis://:pw@cache','ops@corp']",
+            "['redis://:[REDACTED]@cache','ops@corp']",
+        ),
+        (
+            r#"{"db":"mysql://u:p@ss@host","owner":"me@corp"}"#,
+            r#"{"db":"mysql://u:[REDACTED]@host","owner":"me@corp"}"#,
+        ),
+        // A URL in the middle of a quoted JSON message still stops at that value's quote.
+        (
+            r#"{"msg":"connect failed: postgres://a:pw@db","owner":"me@corp"}"#,
+            r#"{"msg":"connect failed: postgres://a:[REDACTED]@db","owner":"me@corp"}"#,
+        ),
+        // Apostrophes are legal in userinfo and only a boundary when they opened the value.
+        (
+            r#"{"db":"postgres://u:it's@db"}"#,
+            r#"{"db":"postgres://u:[REDACTED]@db"}"#,
+        ),
+        ("postgres://o'neil:pw@db", "postgres://o'neil:[REDACTED]@db"),
+    ] {
+        let result = redact(input);
+        assert_eq!(result.sanitized_text, expected);
+        assert_eq!(result.redacted_items_count, 1, "{input}");
+    }
+    for input in [
+        "ssh://git@github.com/org/repo.git",
+        "contact user@example.com",
+        "http://localhost:8080/health",
+        "https://user:@host/path",
+    ] {
+        let result = redact(input);
+        assert_eq!(result.sanitized_text, input);
+        assert_eq!(result.redacted_items_count, 0);
+    }
+}
+
+#[test]
 fn delimited_and_camel_case_credential_keys_are_redacted() {
     let github = format!("ghp_{}", "a1B2".repeat(9));
     for (input, secret) in [
