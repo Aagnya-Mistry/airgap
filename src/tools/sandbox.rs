@@ -18,6 +18,8 @@ pub struct SnapshotManifest {
     pub snapshot_total_bytes: usize,
     pub snapshot_file_paths: Vec<String>,
     pub snapshot_paths_truncated: bool,
+    pub skipped_binary_count: usize,
+    pub skipped_binary_files: Vec<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -674,6 +676,7 @@ fn gate_patch_security(diff: &str) -> Result<()> {
                     manifest_content: content,
                     manifest_type: crate::tools::supply::ManifestType::Python,
                     osv: false,
+                    cargo_build_rs: None,
                 })?;
                 ensure!(
                     audit.flagged_scripts.is_empty(),
@@ -688,6 +691,7 @@ fn gate_patch_security(diff: &str) -> Result<()> {
                             manifest_content: content.clone(),
                             manifest_type: crate::tools::supply::ManifestType::Npm,
                             osv: false,
+                            cargo_build_rs: None,
                         })
                     {
                         ensure!(
@@ -711,6 +715,7 @@ fn gate_patch_security(diff: &str) -> Result<()> {
                             manifest_content: content.clone(),
                             manifest_type: crate::tools::supply::ManifestType::Cargo,
                             osv: false,
+                            cargo_build_rs: None,
                         })
                     {
                         ensure!(

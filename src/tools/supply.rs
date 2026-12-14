@@ -27,6 +27,9 @@ pub struct SupplyRequest {
     /// package names, ecosystems and versions.
     #[serde(default)]
     pub osv: bool,
+    /// For Cargo, whether a build.rs file exists beside this Cargo.toml. Omit if unknown.
+    #[serde(default)]
+    pub cargo_build_rs: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -71,6 +74,15 @@ struct Dependency {
 }
 
 pub fn audit(request: SupplyRequest) -> Result<SupplyResult> {
+    let cargo_build_rs = request.cargo_build_rs;
+    audit_with_context(request, cargo_build_rs)
+}
+
+pub fn audit_with_context(
+    request: SupplyRequest,
+    cargo_build_rs: Option<bool>,
+) -> Result<SupplyResult> {
+    let cargo_build_rs = cargo_build_rs.or(request.cargo_build_rs);
     crate::check_text(&request.manifest_content)?;
     let mut flagged = Vec::new();
     match request.manifest_type {
@@ -156,6 +168,8 @@ pub fn audit(request: SupplyRequest) -> Result<SupplyResult> {
                 if build.as_bool() != Some(false) {
                     flagged.push("package.build: build script executes code".into());
                 }
+            } else if cargo_build_rs == Some(true) && manifest.get("package").is_some() {
+                flagged.push("implicit Cargo build.rs beside Cargo.toml executes code".into());
             }
             for key in [
                 "dependencies",
@@ -182,7 +196,11 @@ pub fn audit(request: SupplyRequest) -> Result<SupplyResult> {
     Ok(SupplyResult {
         risk_score: if flagged.is_empty() { RiskScore::Low } else { RiskScore::High },
         flagged_scripts: flagged,
-        limitations: "Manifest heuristics only; low does not mean safe. Typosquat checks cover one-edit look-alikes of an embedded list of popular names. Without osv: true, no advisory database, package source, transitive dependency, implicit Cargo build.rs, or Python build backend inspection.".into(),
+        limitations: format!("Manifest heuristics only; low does not mean safe. No package source, transitive dependency or Python build backend inspection. OSV requires osv: true.{}", match (request.manifest_type, cargo_build_rs) {
+            (ManifestType::Cargo,None) => " No sibling file context: implicit Cargo build.rs not checked.",
+            (ManifestType::Cargo,Some(_)) => " Cargo build.rs presence supplied by the caller.",
+            _ => "",
+        }),
         advisories: Vec::new(),
         osv_scanned: false,
         osv_queries: 0,
@@ -1199,6 +1217,7 @@ mod tests {
             manifest_type,
             manifest_content: manifest_content.into(),
             osv: false,
+            cargo_build_rs: None,
         })
         .unwrap()
         .flagged_scripts
@@ -1285,6 +1304,7 @@ mod tests {
             manifest_type: kind,
             manifest_content: content.into(),
             osv: true,
+            cargo_build_rs: None,
         };
         let (npm, skipped) = pinned_dependencies(&request(
             ManifestType::Npm,
@@ -1405,5 +1425,22 @@ mod tests {
         assert!(!one_edit_apart("lodash", "lodash"));
         assert!(!one_edit_apart("lodash", "ldoahs"));
         assert!(!one_edit_apart("react", "redux"));
+    }
+
+    #[test]
+    fn supply_request_rejects_unknown_fields_and_accepts_cargo_build_rs() {
+        let unknown = r#"{"manifest_type":"npm","manifest_content":"{}","osvv":true}"#;
+        assert!(serde_json::from_str::<SupplyRequest>(unknown).is_err());
+
+        let with_ctx: SupplyRequest = serde_json::from_str(
+            r#"{"manifest_type":"cargo","manifest_content":"[package]\nname=\"demo\"\n","cargo_build_rs":true}"#,
+        )
+        .unwrap();
+        let res = audit(with_ctx).unwrap();
+        assert!(matches!(res.risk_score, RiskScore::High));
+        assert!(res
+            .flagged_scripts
+            .iter()
+            .any(|flag| flag.contains("implicit Cargo build.rs")));
     }
 }
