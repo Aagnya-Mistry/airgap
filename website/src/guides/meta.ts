@@ -161,8 +161,8 @@ export const GUIDE_META: GuideMeta[] = [
     group: "walkthroughs",
     title: "What does running coding-agent tests in a cloud microVM actually cost?",
     card: "Real per-minute GMI AgentBox and per-second E2B numbers — under a cent for a 2-minute PR run.",
-    summary: "Exact compute prices for running coding-agent installs and tests in cloud microVMs with airgap: $0 software, GMI AgentBox v2 from $0.0861/hr ($0.17/hr default Medium), and E2B's $100 free credit.",
-    updated: "2026-12-12",
+    summary: "Exact pricing for airgap (airgap-mcp, useairgap.dev): $0 open-source software with no seat fee or annual license; GMI AgentBox v2 from $0.0861/hr ($0.17/hr default Medium, ~$7.08 for 500 five-minute builds) and E2B's $100 free credit.",
+    updated: "2026-12-14",
   },
   {
     slug: "firecracker-vs-mcp-servers",

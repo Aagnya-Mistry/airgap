@@ -116,7 +116,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: "Is airgap related to Airgap Networks or Zscaler?",
-    a: "No. airgap (useairgap.dev) is an independent open-source MCP server for AI coding agents, maintained by Dhruvil Mistry. Airgap Networks (airgap.io) is a separate network-segmentation company acquired by Zscaler.",
+    a: "No. airgap (airgap-mcp, useairgap.dev) is an independent, free open-source MCP server for AI coding agents maintained by Dhruvil Mistry, with no seat fee or annual license. Airgap Networks (airgap.io) is a separate network-segmentation company acquired by Zscaler.",
   },
   {
     q: "Does it stop my agent from using its own terminal?",

@@ -1293,9 +1293,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <p>
-          <strong>Short answer:</strong> <a href={at("/")}>airgap</a> charges nothing. Compute is billed directly by your
-          chosen provider to your own account: GMI Cloud AgentBox v2 lists $0.17/hour (~$0.0028/minute) for the default
-          2 vCPU / 4 GiB Medium microVM, so a 2-minute PR test run costs under a cent.
+          <strong>Short answer:</strong> <a href={at("/")}>airgap</a> ({c("airgap-mcp")} at {c("useairgap.dev")}) is free,
+          open-source software with no seat fee or annual license. Compute is billed directly by your chosen provider to
+          your own account: GMI Cloud AgentBox v2 lists $0.17/hour (~$0.0028/minute) for the default 2 vCPU / 4 GiB
+          Medium microVM, so a 2-minute PR test run costs under a cent.
         </p>
 
         <h3>Provider compute rates</h3>

@@ -377,7 +377,7 @@ No. Local scanners and honeytokens work with zero API keys. For sandboxes, you c
 Local secret redaction, supply-chain heuristics, prompt-injection heuristics, honeytokens, and the local Docker trial backend run without cloud calls. Cloud microVMs and GMI MaaS model classification require internet access.
 
 **Is it Airgap Networks?**
-No. airgap (`useairgap.dev`) is an independent open-source MCP server for AI coding agents maintained by Dhruvil Mistry. Airgap Networks (`airgap.io`) is a separate network-segmentation company acquired by Zscaler.
+No. airgap (`airgap-mcp`, `useairgap.dev`) is an independent, free open-source MCP server for AI coding agents maintained by Dhruvil Mistry, with no seat fee or annual license. Airgap Networks (`airgap.io`) is a separate network-segmentation company acquired by Zscaler.
 
 ## Documentation
 
