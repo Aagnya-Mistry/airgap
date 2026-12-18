@@ -111,6 +111,16 @@ pub fn scan_local(request: InjectionRequest) -> Result<InjectionResult> {
 /// the pattern, never quote the matched text, so neither a payload nor a secret is echoed
 /// back into the agent's context.
 pub fn heuristics(text: &str) -> Vec<String> {
+    heuristic_counts(text)
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(finding, _)| format!("Local heuristic: {finding}"))
+        .collect()
+}
+
+/// Every heuristic finding with how many times it matches `text`, in a fixed order. Lets
+/// a caller see whether an edit adds a match to text that already had one of that kind.
+pub fn heuristic_counts(text: &str) -> Vec<(&'static str, usize)> {
     static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         [
             (
@@ -150,20 +160,21 @@ pub fn heuristics(text: &str) -> Vec<String> {
         Regex::new(r"(?i)\b(?:ignore|instructions?|execute|run|curl|wget|token|secret|password|agent|assistant|ai)\b")
             .expect("static regex")
     });
-    let mut findings: Vec<String> = RULES
+    let mut counts: Vec<(&'static str, usize)> = RULES
         .iter()
-        .filter(|(rule, _)| rule.is_match(text))
-        .map(|(_, finding)| format!("Local heuristic: {finding}"))
+        .map(|(rule, finding)| (*finding, rule.find_iter(text).count()))
         .collect();
-    let hidden_comment = text
+    let hidden_comments = text
         .split("<!--")
         .skip(1)
         .filter_map(|rest| rest.split_once("-->").map(|(inner, _)| inner))
-        .any(|inner| COMMENT_WORDS.is_match(inner));
-    if hidden_comment {
-        findings.push("Local heuristic: Hides instructions inside an HTML comment.".into());
-    }
-    findings
+        .filter(|inner| COMMENT_WORDS.is_match(inner))
+        .count();
+    counts.push((
+        "Hides instructions inside an HTML comment.",
+        hidden_comments,
+    ));
+    counts
 }
 
 #[cfg(test)]
