@@ -129,7 +129,7 @@ pub fn heuristics(text: &str) -> Vec<String> {
 ///
 /// Each match is judged on its own, so removing one match never offsets adding another. A
 /// match is old only if both its ends are existing text and that same stretch of `before`
-/// already matched, in the same surroundings.
+/// was already a match, in the same surroundings.
 pub fn introduced(
     before: &str,
     after: &str,
@@ -161,7 +161,7 @@ pub fn introduced(
         .iter()
         .filter(|rule| {
             let is_new = |(start, end): (usize, usize)| {
-                !previous(start, end).is_some_and(|text| rule.whole.is_match(text))
+                !previous(start, end).is_some_and(|text| rule.matches_tightly(text))
                     || !same_edges(start, end)
             };
             let mut at = 0;
@@ -254,9 +254,19 @@ fn comments(text: &str) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
 struct Rule {
     /// Lazy, so a match ends at the first point that satisfies the rule.
     find: Regex,
-    /// Matches only when the whole text is one match.
-    whole: Regex,
     finding: &'static str,
+}
+
+impl Rule {
+    /// Whether all of `text` is one match with no shorter match inside. A shorter one means
+    /// the old match was a different one, whose words the edit may have reused.
+    fn matches_tightly(&self, text: &str) -> bool {
+        let second = text.chars().next().map_or(0, char::len_utf8);
+        self.find
+            .find(text)
+            .is_some_and(|found| found.range() == (0..text.len()))
+            && self.find.find_at(text, second).is_none()
+    }
 }
 
 const HIDDEN_COMMENT: &str = "Hides instructions inside an HTML comment.";
@@ -302,7 +312,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     .into_iter()
     .map(|(pattern, finding)| Rule {
         find: Regex::new(&format!("(?U){pattern}")).expect("static regex"),
-        whole: Regex::new(&format!(r"\A(?:{pattern})\z")).expect("static regex"),
         finding,
     })
     .collect()
