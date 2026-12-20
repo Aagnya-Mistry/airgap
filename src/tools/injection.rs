@@ -123,22 +123,25 @@ pub fn heuristics(text: &str) -> Vec<String> {
 }
 
 /// Heuristics that `after` trips because of an edit to `before`. `origin` maps a byte offset
-/// in `after` to the same byte in `before`, or `None` when the edit added it. `source_code`
-/// says whether the text is a source file, see [`comments`].
+/// in `after` to the same byte in `before`, or `None` when the edit added it. `untouched` says
+/// whether a span of `after` covers only lines the edit left alone. `source_code` says whether
+/// the text is a source file, where a quoted comment opener is a string.
 ///
 /// Every match is looked up among the matches of `before` itself, so it is old only if the
 /// same rule already matched between the same two points. Removing one match never offsets
 /// adding another, and word and line boundaries are always judged in the real text.
+///
+/// Removing lines can bring the ends of an old, longer match closer together. So a match
+/// with nothing added to it is also old if `before` matched between the same two points in
+/// any way, even if a shorter match inside was the one removed.
 pub fn introduced(
     before: &str,
     after: &str,
     source_code: bool,
     origin: impl Fn(usize) -> Option<usize>,
+    untouched: impl Fn(usize, usize) -> bool,
 ) -> Vec<String> {
-    let is_new = |old: &HashSet<(usize, usize)>, (start, end): (usize, usize)| {
-        let previous = origin(start).zip(origin(end - 1).map(|last| last + 1));
-        !previous.is_some_and(|span| old.contains(&span))
-    };
+    let previous = |(start, end): (usize, usize)| Some((origin(start)?, origin(end - 1)? + 1));
     let mut findings: Vec<&str> = RULES
         .iter()
         .filter(|rule| {
@@ -146,13 +149,23 @@ pub fn introduced(
             if matches.is_empty() {
                 return false;
             }
-            let old = rule.matches(before).into_iter().collect();
-            matches.into_iter().any(|span| is_new(&old, span))
+            let old: HashSet<_> = rule.matches(before).into_iter().collect();
+            matches.into_iter().any(|span| {
+                !previous(span).is_some_and(|(start, end)| {
+                    old.contains(&(start, end))
+                        || (untouched(span.0, span.1)
+                            && before
+                                .get(start..end)
+                                .is_some_and(|text| rule.whole.is_match(text)))
+                })
+            })
         })
         .map(|rule| rule.finding)
         .collect();
-    let hidden = hidden_words(before, source_code).collect();
-    if hidden_words(after, source_code).any(|span| is_new(&hidden, span)) {
+    let hidden: HashSet<_> = hidden_words(before, source_code).collect();
+    if hidden_words(after, source_code)
+        .any(|span| !previous(span).is_some_and(|span| hidden.contains(&span)))
+    {
         findings.push(HIDDEN_COMMENT);
     }
     label(findings)
@@ -216,6 +229,8 @@ fn comments(text: &str, source_code: bool) -> impl Iterator<Item = (usize, usize
 struct Rule {
     /// Lazy, so a match ends at the first point that satisfies the rule.
     find: Regex,
+    /// Matches only if the whole text is one match, of any length.
+    whole: Regex,
     finding: &'static str,
 }
 
@@ -284,6 +299,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     .into_iter()
     .map(|(pattern, finding)| Rule {
         find: Regex::new(&format!("(?U){pattern}")).expect("static regex"),
+        whole: Regex::new(&format!(r"\A(?:{pattern})\z")).expect("static regex"),
         finding,
     })
     .collect()
@@ -324,8 +340,8 @@ mod tests {
         let openers = "<!--".repeat(250_000);
         let started = std::time::Instant::now();
         for text in [blob, blank, openers + "curl -->"] {
-            assert_eq!(introduced("", &text, true, |_| None).len(), 1);
-            assert!(introduced(&text, &text, true, Some).is_empty());
+            assert_eq!(introduced("", &text, true, |_| None, |_, _| false).len(), 1);
+            assert!(introduced(&text, &text, true, Some, |_, _| true).is_empty());
         }
         assert!(started.elapsed().as_secs() < 30);
     }
