@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{collections::HashSet, sync::LazyLock};
 
 use anyhow::{ensure, Result};
 use regex::Regex;
@@ -116,92 +116,43 @@ pub fn heuristics(text: &str) -> Vec<String> {
         .filter(|rule| rule.find.is_match(text))
         .map(|rule| rule.finding)
         .collect();
-    if comments(text)
-        .any(|(open, close)| COMMENT_WORDS.is_match(&text[open + 4..close.unwrap_or(text.len())]))
-    {
+    if hidden_words(text, true).next().is_some() {
         findings.push(HIDDEN_COMMENT);
     }
     label(findings)
 }
 
 /// Heuristics that `after` trips because of an edit to `before`. `origin` maps a byte offset
-/// in `after` to the same byte in `before`, or `None` when the edit added it.
+/// in `after` to the same byte in `before`, or `None` when the edit added it. `source_code`
+/// says whether the text is a source file, see [`comments`].
 ///
-/// Each match is judged on its own, so removing one match never offsets adding another. A
-/// match is old only if both its ends are existing text and that same stretch of `before`
-/// was already a match, in the same surroundings.
+/// Every match is looked up among the matches of `before` itself, so it is old only if the
+/// same rule already matched between the same two points. Removing one match never offsets
+/// adding another, and word and line boundaries are always judged in the real text.
 pub fn introduced(
     before: &str,
     after: &str,
+    source_code: bool,
     origin: impl Fn(usize) -> Option<usize>,
 ) -> Vec<String> {
-    let previous = |start: usize, end: usize| -> Option<&str> {
-        before.get(origin(start)?..origin(end - 1)? + 1)
-    };
-    // An edit beside existing text can complete a word or move it to the start of a line.
-    let same_edges = |start: usize, end: usize| {
-        let (Some(from), Some(to)) = (origin(start), origin(end - 1)) else {
-            return false;
-        };
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let edges = |text: &str, start: usize, end: usize| {
-            let (left, right) = (&text[..start], &text[end..]);
-            (
-                left.ends_with(is_word),
-                right.starts_with(is_word),
-                left.chars()
-                    .rev()
-                    .find(|c| *c == '\n' || !c.is_whitespace())
-                    .is_none_or(|c| c == '\n'),
-            )
-        };
-        edges(after, start, end) == edges(before, from, to + 1)
+    let is_new = |old: &HashSet<(usize, usize)>, (start, end): (usize, usize)| {
+        let previous = origin(start).zip(origin(end - 1).map(|last| last + 1));
+        !previous.is_some_and(|span| old.contains(&span))
     };
     let mut findings: Vec<&str> = RULES
         .iter()
         .filter(|rule| {
-            let is_new = |(start, end): (usize, usize)| {
-                !previous(start, end).is_some_and(|text| rule.matches_tightly(text))
-                    || !same_edges(start, end)
-            };
-            let mut at = 0;
-            let mut pending: Option<(usize, usize)> = None;
-            while let Some(found) = rule.find.find_at(after, at) {
-                let text = found.as_str();
-                let start = found.end() - text.trim_start().len();
-                // Skip a match that merely wraps the next, shorter one: an added word
-                // before an existing payload does not make that payload new.
-                if pending.is_some_and(|outer| found.end() > outer.1 && is_new(outer)) {
-                    return true;
-                }
-                pending = Some((start, found.end()));
-                at = next_start(after, start);
+            let matches = rule.matches(after);
+            if matches.is_empty() {
+                return false;
             }
-            pending.is_some_and(is_new)
+            let old = rule.matches(before).into_iter().collect();
+            matches.into_iter().any(|span| is_new(&old, span))
         })
         .map(|rule| rule.finding)
         .collect();
-
-    let hides_new_text = comments(after).any(|(open, close)| {
-        let mut words = COMMENT_WORDS
-            .find_iter(&after[open + 4..close.unwrap_or(after.len())])
-            .map(|word| (open + 4 + word.start(), word.as_str()))
-            .peekable();
-        let existed = match close {
-            Some(close) => previous(open, close + 3).is_some_and(|text| {
-                comments(text).next() == Some((0, Some(text.len() - 3)))
-                    && COMMENT_WORDS.is_match(text)
-            }),
-            None => origin(open).is_some_and(|open| !before[open..].contains("-->")),
-        };
-        words.peek().is_some()
-            && (!existed
-                || words.any(|(start, word)| {
-                    let end = start + word.len();
-                    previous(start, end) != Some(word) || !same_edges(start, end)
-                }))
-    });
-    if hides_new_text {
+    let hidden = hidden_words(before, source_code).collect();
+    if hidden_words(after, source_code).any(|span| is_new(&hidden, span)) {
         findings.push(HIDDEN_COMMENT);
     }
     label(findings)
@@ -228,26 +179,37 @@ fn next_start(text: &str, start: usize) -> usize {
     }
 }
 
-/// HTML comments as (offset of `<!--`, offset of `-->`). As in a browser, a comment runs
-/// from its first opener to the next closer, so a nested `<!--` is part of its text, and one
-/// that is never closed (`None`) hides the rest of the text. A quoted `"<!--"` with no closer
-/// is a string in source code, not a comment.
-fn comments(text: &str) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+/// Spans of suspicious words hidden inside HTML comments.
+fn hidden_words(text: &str, source_code: bool) -> impl Iterator<Item = (usize, usize)> + '_ {
+    comments(text, source_code).flat_map(move |(start, end)| {
+        COMMENT_WORDS
+            .find_iter(&text[start..end])
+            .map(move |word| (start + word.start(), start + word.end()))
+    })
+}
+
+/// Spans of the text inside HTML comments. As in a browser, a comment runs from its first
+/// opener to the next closer, so a nested `<!--` is part of its text, and one that is never
+/// closed hides the rest of the text. In source code, a quoted `"<!--"` that is never closed
+/// is a string, not a comment.
+fn comments(text: &str, source_code: bool) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
-        let open = at + text[at..].find("<!--")?;
-        if let Some(length) = text[open + 4..].find("-->") {
-            let close = open + 4 + length;
-            at = close + 3;
-            return Some((open, Some(close)));
+        let start = at + text[at..].find("<!--")? + 4;
+        if let Some(length) = text[start..].find("-->") {
+            at = start + length + 3;
+            return Some((start, start + length));
         }
-        let unquoted = text[open..].match_indices("<!--").find(|(offset, _)| {
-            let open = open + offset;
-            let quote = text[..open].chars().next_back();
-            !(matches!(quote, Some('"' | '\'' | '`')) && text[open + 4..].chars().next() == quote)
-        });
+        let is_string = |start: usize| {
+            let quote = text[..start - 4].chars().next_back();
+            matches!(quote, Some('"' | '\'' | '`')) && text[start..].chars().next() == quote
+        };
         at = text.len();
-        unquoted.map(|(offset, _)| (open + offset, None))
+        text[start - 4..]
+            .match_indices("<!--")
+            .map(|(offset, _)| start + offset)
+            .find(|start| !(source_code && is_string(*start)))
+            .map(|start| (start, text.len()))
     })
 }
 
@@ -258,14 +220,24 @@ struct Rule {
 }
 
 impl Rule {
-    /// Whether all of `text` is one match with no shorter match inside. A shorter one means
-    /// the old match was a different one, whose words the edit may have reused.
-    fn matches_tightly(&self, text: &str) -> bool {
-        let second = text.chars().next().map_or(0, char::len_utf8);
-        self.find
-            .find(text)
-            .is_some_and(|found| found.range() == (0..text.len()))
-            && self.find.find_at(text, second).is_none()
+    /// Spans of every match that has no shorter match inside it, without leading whitespace.
+    fn matches(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut spans = Vec::new();
+        let mut at = 0;
+        while let Some(found) = self.find.find_at(text, at) {
+            let start = found.end() - found.as_str().trim_start().len();
+            spans.push((start, found.end()));
+            at = next_start(text, start);
+        }
+        // Going backwards, a span contains a later one if it ends no earlier.
+        let mut nearest_end = usize::MAX;
+        spans.reverse();
+        spans.retain(|(_, end)| {
+            let shortest = *end < nearest_end;
+            nearest_end = nearest_end.min(*end);
+            shortest
+        });
+        spans
     }
 }
 
@@ -352,8 +324,8 @@ mod tests {
         let openers = "<!--".repeat(250_000);
         let started = std::time::Instant::now();
         for text in [blob, blank, openers + "curl -->"] {
-            assert_eq!(introduced("", &text, |_| None).len(), 1);
-            assert!(introduced(&text, &text, Some).is_empty());
+            assert_eq!(introduced("", &text, true, |_| None).len(), 1);
+            assert!(introduced(&text, &text, true, Some).is_empty());
         }
         assert!(started.elapsed().as_secs() < 30);
     }
